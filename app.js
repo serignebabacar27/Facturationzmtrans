@@ -154,7 +154,7 @@ const els = {
   workDetails: document.querySelector("#workDetailsInput")
 };
 
-let invoices = loadInvoices();
+let invoices = [];
 let deletedClientKeys = loadDeletedClientKeys();
 let clients = loadClients();
 let selectedId = invoices[0]?.id || null;
@@ -162,6 +162,7 @@ let authToken = localStorage.getItem(TOKEN_KEY) || "";
 let currentUser = null;
 let users = [];
 let syncTimer = null;
+let invoiceRequests = Promise.resolve();
 let isHydrating = false;
 let isCreatingInvoice = false;
 let currentView = "invoices";
@@ -217,7 +218,7 @@ function defaultInvoice(seed = {}) {
     companyNinea: "012248218",
     companyRc: "SN.DKR.2025.B.25461",
     companyTaxId: "TVA : TVA\nSN.DKR.2025.B.25461",
-    clientName: "Logistiquemhk",
+    clientName: "",
     clientId: "",
     clientEmail: "",
     clientPhone: "",
@@ -225,16 +226,10 @@ function defaultInvoice(seed = {}) {
     clientBusinessId: "",
     clientLegalId: "",
     clientTaxId: "",
-    subject: "LOCATION BENNE SEMI REMORQUE A KEDOUGOU",
-    workDetails: "La distance 40km/jr\nLes heures de travail c'est de 8h a 17h30",
+    subject: "",
+    workDetails: "",
     quantityLabel: "Nombre de jour",
-    items: [
-      {
-        description: "Benne semi remorque",
-        quantity: 26,
-        price: 140000
-      }
-    ],
+    items: [],
     taxRate: 0,
     discountRate: 0,
     paid: 0,
@@ -278,32 +273,12 @@ function normalizeInvoice(invoice) {
   });
 }
 
-function uniqueInvoiceNumbers(source) {
-  const used = new Set();
-  let highest = source.reduce((max, invoice) => Math.max(max, invoiceNumberValue(invoice)), 0);
-
-  return source.map((invoice) => {
-    const number = String(invoice.number || "").trim();
-    if (number && !used.has(number)) {
-      used.add(number);
-      return invoice;
-    }
-
-    highest += 1;
-    const next = String(highest).padStart(3, "0");
-    used.add(next);
-    return { ...invoice, number: next };
-  });
-}
-
 function loadInvoices() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    return Array.isArray(saved) && saved.length
-      ? uniqueInvoiceNumbers(saved.map(normalizeInvoice))
-      : [defaultInvoice()];
+    return Array.isArray(saved) ? saved.map(normalizeInvoice) : [];
   } catch {
-    return [defaultInvoice()];
+    return [];
   }
 }
 
@@ -456,9 +431,23 @@ function saveClients() {
 }
 
 function saveInvoices() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(invoices));
+  const invoice = selectedInvoice();
+  if (invoice) {
+    invoice.pendingSync = crypto.randomUUID();
+    invoice.ownerId ||= currentUser?.id;
+    if (!isPersistedId(invoice.id)) invoice.clientDraftId ||= invoice.id;
+  }
+  cacheInvoices();
   saveClients();
   scheduleSync();
+}
+
+function cacheInvoices() {
+  const otherDrafts = loadInvoices().filter((invoice) =>
+    invoice.pendingSync && invoice.ownerId && invoice.ownerId !== currentUser?.id &&
+    !invoices.some((item) => item.id === invoice.id)
+  );
+  localStorage.setItem(STORAGE_KEY, JSON.stringify([...invoices, ...otherDrafts]));
 }
 
 async function apiFetch(path, options = {}) {
@@ -492,25 +481,43 @@ function scheduleSync() {
   }, 600);
 }
 
-async function syncInvoices() {
-  if (!authToken) return;
-  for (const invoice of [...invoices]) {
-    const payload = { ...invoice, totalSnapshot: calculate(invoice).total };
-    if (isPersistedId(invoice.id)) {
-      await apiFetch(`/api/invoices/${invoice.id}`, {
-        method: "PUT",
-        body: JSON.stringify(payload)
-      });
-    } else {
-      const { invoice: saved } = await apiFetch("/api/invoices", {
-        method: "POST",
-        body: JSON.stringify(payload)
-      });
-      invoices = invoices.map((item) => item.id === invoice.id ? normalizeInvoice(saved) : item);
-      if (selectedId === invoice.id) selectedId = saved.id;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(invoices));
+function queueInvoiceRequest(action) {
+  const request = invoiceRequests.then(action);
+  invoiceRequests = request.catch(() => {});
+  return request;
+}
+
+function syncInvoices(onlyInvoice = null) {
+  const token = authToken;
+  const user = currentUser;
+  return queueInvoiceRequest(async () => {
+    if (!token || token !== authToken || !user) return;
+    let firstError;
+    for (const invoice of [...invoices]) {
+      if (token !== authToken) break;
+      if (onlyInvoice && invoice !== onlyInvoice) continue;
+      if (!invoice.pendingSync) continue;
+      if (invoice.ownerId !== user.id && (user.role !== "admin" || !isPersistedId(invoice.id))) continue;
+      const { pendingSync, ...fields } = invoice;
+      const id = invoice.id;
+      const persisted = isPersistedId(id);
+      try {
+        const { invoice: saved } = await apiFetch(persisted ? `/api/invoices/${id}` : "/api/invoices", {
+          method: persisted ? "PUT" : "POST",
+          body: JSON.stringify({ ...fields, totalSnapshot: calculate(invoice).total })
+        });
+        if (token !== authToken) return;
+        invoice.id = saved.id;
+        invoice.number = saved.number;
+        if (selectedId === id) selectedId = saved.id;
+        if (invoice.pendingSync === pendingSync) delete invoice.pendingSync;
+        cacheInvoices();
+      } catch (error) {
+        firstError ||= error;
+      }
     }
-  }
+    if (firstError) throw firstError;
+  });
 }
 
 function selectedInvoice() {
@@ -688,7 +695,7 @@ function readForm() {
     description: row.querySelector('[data-field="description"]').value.trim(),
     quantity: numberValue(row.querySelector('[data-field="quantity"]').value),
     price: numberValue(row.querySelector('[data-field="price"]').value)
-  }));
+  })).filter((item) => item.description || item.quantity || item.price);
 
   saveInvoices();
   updateItemQuantityLabels(invoice);
@@ -737,6 +744,7 @@ function fillForm(invoice) {
 
   els.itemsTable.innerHTML = "";
   invoice.items.forEach((item) => addItemRow(item));
+  if (!invoice.items.length) addItemRow({ description: "", quantity: "", price: "" });
   updateItemQuantityLabels(invoice);
 }
 
@@ -849,7 +857,7 @@ function sortedInvoices(source = invoices) {
 
 function invoiceMatchesFilters(invoice) {
   const typeFilter = els.documentTypeFilter?.value || "all";
-  const periodFilter = els.periodFilter?.value || "current-year";
+  const periodFilter = els.periodFilter?.value || "all";
   const invoiceYear = new Date(invoice.date || "").getFullYear();
   const currentYear = new Date().getFullYear();
 
@@ -911,14 +919,6 @@ function closeInvoiceModal() {
   document.body.classList.remove("invoice-modal-open", "modal-printing");
 }
 
-async function saveSelectedInvoice() {
-  readForm();
-  if (authToken) {
-    clearTimeout(syncTimer);
-    await syncInvoices().catch((error) => console.error(error));
-  }
-}
-
 function editSelectedInvoice() {
   closeInvoiceModal();
   currentView = "invoices";
@@ -927,26 +927,78 @@ function editSelectedInvoice() {
   document.querySelector(".page-head")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-async function deleteSelectedInvoice() {
-  const invoice = selectedInvoice();
-  if (!invoice) return;
-  if (!confirm(`Supprimer ${invoice.documentType.toLowerCase()} numero ${invoice.number} ?`)) return;
+const invoiceDeleteDialog = document.querySelector("#invoiceDeleteDialog");
+const invoiceDeleteCode = document.querySelector("#invoiceDeleteCode");
+const invoiceDeleteError = document.querySelector("#invoiceDeleteError");
+const invoiceDeleteCancel = document.querySelector("#invoiceDeleteCancel");
+const invoiceDeleteConfirm = document.querySelector("#invoiceDeleteConfirm");
+let invoiceToDelete = null;
 
-  const currentId = selectedId;
-  if (invoices.length === 1) {
-    invoices = [defaultInvoice({ number: nextInvoiceNumber() })];
-  } else {
-    invoices = invoices.filter((item) => item.id !== selectedId);
+function showInvoiceDeleteError(message) {
+  invoiceDeleteError.hidden = false;
+  invoiceDeleteError.textContent = message;
+}
+
+function openInvoiceDeleteDialog() {
+  const invoice = selectedInvoice();
+  if (!invoice || invoiceDeleteDialog.open) return;
+  invoiceToDelete = invoice;
+  document.querySelector("#invoiceDeleteReference").textContent = `${invoice.documentType} n° ${invoice.number}`;
+  invoiceDeleteCode.value = "";
+  invoiceDeleteError.hidden = true;
+  invoiceDeleteDialog.showModal();
+}
+
+async function deleteSelectedInvoice(event) {
+  event.preventDefault();
+  const invoice = invoiceToDelete;
+  if (!invoice || invoiceDeleteConfirm.disabled) return;
+  const confirmationCode = invoiceDeleteCode.value;
+  const token = authToken;
+  invoiceDeleteError.hidden = true;
+  invoiceDeleteConfirm.disabled = true;
+  invoiceDeleteConfirm.textContent = "Suppression…";
+  invoiceDeleteCancel.disabled = true;
+  invoiceDeleteCode.readOnly = true;
+  try {
+    await queueInvoiceRequest(async () => {
+      if (token !== authToken || !invoices.includes(invoice)) {
+        throw new Error("Ce document n’est plus disponible dans cette session.");
+      }
+      if (!token) throw new Error("Connectez-vous pour supprimer cette facture.");
+      const result = await apiFetch(`/api/invoices/${invoice.id}/delete`, {
+        method: "POST",
+        body: JSON.stringify({ confirmationCode })
+      });
+      if (result.confirmedDeletion !== true) {
+        throw new Error("Le serveur n'a pas confirmé la suppression.");
+      }
+      if (token !== authToken) return;
+      invoices = invoices.filter((item) => item !== invoice);
+      selectedId = invoices[0]?.id || null;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(loadInvoices().filter((item) => item.id !== invoice.id)));
+      cacheInvoices();
+      invoiceDeleteDialog.close();
+      closeInvoiceModal();
+      els.userHistory.hidden = true;
+      els.userHistoryBody.replaceChildren();
+      isCreatingInvoice = false;
+      currentView = "invoices";
+      render();
+    });
+  } catch (error) {
+    const message = error.status === 404
+      ? "La route de suppression sécurisée est indisponible. Vérifiez que le backend a été mis à jour."
+      : error.message;
+    showInvoiceDeleteError(`Suppression non confirmée. ${message}`);
+    invoiceDeleteCode.value = "";
+  } finally {
+    invoiceDeleteConfirm.disabled = false;
+    invoiceDeleteConfirm.textContent = "Supprimer définitivement";
+    invoiceDeleteCancel.disabled = false;
+    invoiceDeleteCode.readOnly = false;
+    if (invoiceDeleteDialog.open) invoiceDeleteCode.focus();
   }
-  selectedId = invoices[0].id;
-  closeInvoiceModal();
-  saveInvoices();
-  if (authToken && isPersistedId(currentId)) {
-    await apiFetch(`/api/invoices/${currentId}`, { method: "DELETE" });
-  }
-  isCreatingInvoice = false;
-  currentView = "invoices";
-  render();
 }
 
 function safeFileName(value) {
@@ -1286,17 +1338,36 @@ function triggerWelcomeAnimation() {
 }
 
 async function loadRemoteInvoices() {
+  const token = authToken;
   isHydrating = true;
   try {
     const { invoices: remoteInvoices } = await apiFetch("/api/invoices");
-    if (remoteInvoices.length) {
-      invoices = uniqueInvoiceNumbers(remoteInvoices.map(normalizeInvoice));
-    } else {
-      await syncInvoices();
+    if (token !== authToken) return;
+    const remote = remoteInvoices.map(normalizeInvoice);
+    const pending = loadInvoices().filter((invoice) =>
+      (invoice.pendingSync || !isPersistedId(invoice.id)) &&
+      (invoice.ownerId === currentUser.id ||
+        (currentUser.role === "admin" && isPersistedId(invoice.id)) ||
+        (!invoice.ownerId && !isPersistedId(invoice.id)))
+    );
+    for (const invoice of pending) {
+      invoice.ownerId ||= currentUser.id;
+      invoice.pendingSync ||= crypto.randomUUID();
+      if (!isPersistedId(invoice.id)) invoice.clientDraftId ||= invoice.id;
+      const index = remote.findIndex((item) => item.id === invoice.id ||
+        (invoice.clientDraftId && item.clientDraftId === invoice.clientDraftId && item.ownerId === invoice.ownerId));
+      if (index === -1) {
+        remote.push(invoice);
+      } else {
+        invoice.id = remote[index].id;
+        invoice.number = remote[index].number;
+        remote[index] = invoice;
+      }
     }
+    invoices = remote;
     selectedId = invoices[0]?.id || null;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(invoices));
-    await syncInvoices();
+    cacheInvoices();
+    await syncInvoices().catch((error) => console.error(error));
     clients = mergeClients(clients);
     saveClients();
     render();
@@ -1656,7 +1727,7 @@ async function showUserHistory(user) {
     `;
     row.addEventListener("click", () => {
       const existing = invoices.find((item) => item.id === invoice.id);
-      if (!existing) invoices = [invoice, ...invoices];
+      if (!existing) return;
       selectedId = invoice.id;
       render();
       document.querySelector(".topbar")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1703,13 +1774,16 @@ async function restoreSession() {
   } catch {
     authToken = "";
     currentUser = null;
+    invoices = [];
+    selectedId = null;
     localStorage.removeItem(TOKEN_KEY);
     renderAuthState();
+    render();
   }
 }
 
 function renderSummary() {
-  const invoice = selectedInvoice();
+  const invoice = selectedInvoice() || defaultInvoice();
   const totals = calculate(invoice);
   if (isCreatingInvoice) {
     els.pageTitle.textContent = documentListTitle(invoice.documentType);
@@ -1738,6 +1812,10 @@ function renderSummary() {
 
 function renderPreview() {
   const invoice = selectedInvoice();
+  if (!invoice) {
+    els.invoicePreview.innerHTML = "";
+    return;
+  }
   const totals = calculate(invoice);
   const deliveryNote = isDeliveryNote(invoice.documentType);
   const quantityLabel = quantityLabelText(invoice);
@@ -1898,13 +1976,13 @@ function renderPreview() {
 
 function render() {
   const invoice = selectedInvoice();
-  selectedId = invoice.id;
+  selectedId = invoice?.id || null;
   document.body.classList.toggle("invoice-create-mode", isCreatingInvoice);
   document.body.classList.toggle("invoice-list-mode", !isCreatingInvoice && currentView === "invoices");
   document.body.classList.toggle("overview-mode", !isCreatingInvoice && currentView === "overview");
   document.body.classList.toggle("clients-mode", !isCreatingInvoice && currentView === "clients");
   document.body.classList.toggle("users-mode", !isCreatingInvoice && currentView === "users");
-  document.body.classList.toggle("delivery-document-mode", isDeliveryNote(invoice.documentType));
+  document.body.classList.toggle("delivery-document-mode", isDeliveryNote(invoice?.documentType));
   els.documentTypeLinks.forEach((link) => {
     link.classList.toggle("active", !isCreatingInvoice && currentView === "invoices" && link.dataset.documentFilter === els.documentTypeFilter?.value);
   });
@@ -1912,7 +1990,7 @@ function render() {
   els.clientsNavLink.classList.toggle("active", !isCreatingInvoice && currentView === "clients");
   els.usersNavLink.classList.toggle("active", !isCreatingInvoice && currentView === "users");
   renderClientOptions();
-  fillForm(invoice);
+  if (invoice) fillForm(invoice);
   renderList();
   renderDashboard();
   renderClients();
@@ -1993,8 +2071,6 @@ els.newInvoiceBtn.addEventListener("click", () => {
     ...(isDeliveryNote(activeType)
       ? {
           subject: "BON DE LIVRAISON",
-          workDetails: "",
-          items: [{ description: "", quantity: 1, price: 0 }],
           taxRate: 0,
           discountRate: 0,
           paid: 0,
@@ -2019,14 +2095,19 @@ els.backToListBtn.addEventListener("click", () => {
 });
 
 els.saveInvoiceBtn.addEventListener("click", async () => {
-  readForm();
-  const savedType = selectedInvoice().documentType;
-  if (authToken) {
-    clearTimeout(syncTimer);
-    await syncInvoices().catch((error) => console.error(error));
+  const invoice = selectedInvoice();
+  if (!invoice) return;
+  els.saveInvoiceBtn.disabled = true;
+  try {
+    readForm();
+    if (authToken) await syncInvoices(invoice);
+    if (authToken && invoice.pendingSync) throw new Error("La synchronisation est en attente.");
+    if (selectedInvoice() === invoice && isCreatingInvoice) showDocumentList(invoice.documentType);
+  } catch (error) {
+    alert(`Envoi au serveur non confirme. La facture reste dans ce navigateur. ${error.message}`);
+  } finally {
+    els.saveInvoiceBtn.disabled = false;
   }
-  showDocumentList(savedType);
-  document.querySelector(".document-browser")?.scrollIntoView({ behavior: "smooth", block: "start" });
 });
 
 els.modalCloseBtn.addEventListener("click", closeInvoiceModal);
@@ -2052,7 +2133,13 @@ els.modalSaveBtn.addEventListener("click", async () => {
   }
 });
 els.modalEditBtn.addEventListener("click", editSelectedInvoice);
-els.modalDeleteBtn.addEventListener("click", deleteSelectedInvoice);
+els.modalDeleteBtn.addEventListener("click", openInvoiceDeleteDialog);
+document.querySelector("#invoiceDeleteForm").addEventListener("submit", deleteSelectedInvoice);
+invoiceDeleteCancel.addEventListener("click", () => invoiceDeleteDialog.close());
+invoiceDeleteDialog.addEventListener("cancel", (event) => {
+  if (invoiceDeleteConfirm.disabled) event.preventDefault();
+});
+invoiceDeleteDialog.addEventListener("close", () => { invoiceToDelete = null; });
 window.addEventListener("afterprint", () => {
   document.body.classList.remove("modal-printing");
   if (previousPrintTitle) {
@@ -2061,16 +2148,19 @@ window.addEventListener("afterprint", () => {
   }
 });
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !els.invoiceModal.hidden) {
+  if (event.key === "Escape" && !invoiceDeleteDialog.open && !els.invoiceModal.hidden) {
     closeInvoiceModal();
   }
 });
 
 els.duplicateBtn.addEventListener("click", () => {
   const source = selectedInvoice();
+  if (!source) return;
   const copy = defaultInvoice({
     ...structuredClone(source),
     id: crypto.randomUUID(),
+    clientDraftId: undefined,
+    ownerId: currentUser?.id,
     number: nextInvoiceNumber(),
     status: "Brouillon",
     date: today(),
@@ -2083,7 +2173,7 @@ els.duplicateBtn.addEventListener("click", () => {
   render();
 });
 
-els.deleteBtn.addEventListener("click", deleteSelectedInvoice);
+els.deleteBtn.addEventListener("click", openInvoiceDeleteDialog);
 
 els.printBtn.addEventListener("click", () => window.print());
 
@@ -2100,10 +2190,16 @@ els.loginForm.addEventListener("submit", async (event) => {
 els.logoutBtn.addEventListener("click", () => {
   authToken = "";
   currentUser = null;
+  invoices = [];
+  selectedId = null;
+  isCreatingInvoice = false;
+  closeInvoiceModal();
+  clearTimeout(syncTimer);
   clearTimeout(welcomeTimer);
   document.body.classList.remove("welcome-active");
   localStorage.removeItem(TOKEN_KEY);
   renderAuthState();
+  render();
 });
 
 els.themeToggleBtn?.addEventListener("click", toggleTheme);

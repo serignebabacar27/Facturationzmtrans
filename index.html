@@ -142,8 +142,8 @@
             <label class="compact-filter">
               <span>Periode</span>
               <select id="periodFilterInput">
-                <option value="current-year">Annee en cours</option>
                 <option value="all">Toutes les dates</option>
+                <option value="current-year">Annee en cours</option>
               </select>
             </label>
 
@@ -501,11 +501,11 @@
               <div class="field-grid two">
                 <label class="wide">
                   <span>Objet de la facture</span>
-                  <input id="subjectInput" name="subject" placeholder="LOCATION BENNE SEMI REMORQUE A KEDOUGOU">
+                  <input id="subjectInput" name="subject">
                 </label>
                 <label class="wide">
                   <span>Details</span>
-                  <textarea id="workDetailsInput" name="workDetails" rows="3" placeholder="La distance 40km/jr&#10;Les heures de travail c'est de 8h a 17h30"></textarea>
+                  <textarea id="workDetailsInput" name="workDetails" rows="3"></textarea>
                 </label>
               </div>
             </section>
@@ -715,6 +715,22 @@
         <article class="invoice-preview invoice-modal-preview" id="invoiceModalPreview"></article>
       </div>
     </section>
+
+    <dialog class="invoice-delete-dialog" id="invoiceDeleteDialog" aria-labelledby="invoiceDeleteTitle">
+      <form id="invoiceDeleteForm">
+        <h3 id="invoiceDeleteTitle">Supprimer le document</h3>
+        <p id="invoiceDeleteReference"></p>
+        <label>
+          <span>Code de confirmation</span>
+          <input id="invoiceDeleteCode" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false" autofocus>
+        </label>
+        <p id="invoiceDeleteError" role="alert" hidden></p>
+        <div class="invoice-delete-actions">
+          <button id="invoiceDeleteCancel" type="button">Annuler</button>
+          <button class="danger" id="invoiceDeleteConfirm" type="submit">Supprimer définitivement</button>
+        </div>
+      </form>
+    </dialog>
 
     <template id="itemRowTemplate">
       <div class="item-row">
