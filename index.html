@@ -81,6 +81,7 @@
               <span class="nav-caret">v</span>
             </div>
             <a class="sub-nav" id="usersNavLink" href="#adminPanel">Utilisateurs</a>
+            <a class="sub-nav" id="profileNavLink" href="#profilePanel">Mon profil</a>
           </div>
         </div>
 
@@ -96,7 +97,8 @@
             Interface ZMTRANS modernisee pour la gestion des factures, devis et pro forma.
           </div>
           <div class="user-box">
-            <span class="avatar-dot">S</span>
+            <button class="avatar-dot" id="profileAvatar" type="button" aria-label="Mon profil" title="Mon profil" hidden><img src="assets/profile-user.jpg" alt=""></button>
+            <span class="avatar-dot" id="userInitial" aria-hidden="true">U</span>
             <span id="currentUserText">Non connecte</span>
             <button class="theme-toggle" id="themeToggleBtn" type="button" aria-label="Activer le mode sombre" aria-pressed="false">
               <span id="themeToggleText">Mode sombre</span>
@@ -338,6 +340,25 @@
           </div>
           <div class="clients-list" id="clientsList" aria-live="polite"></div>
           <div class="clients-list-total" id="clientsListTotal">0 CLIENT</div>
+        </section>
+
+        <section class="panel profile-panel" id="profilePanel" hidden>
+          <div class="profile-identity">
+            <img src="assets/profile-user.jpg" alt="Photo de profil">
+            <div>
+              <h3 id="profileName"></h3>
+              <p id="profileEmail"></p>
+              <span class="profile-role">Administrateur</span>
+            </div>
+          </div>
+          <form id="profilePasswordForm" class="profile-password-form">
+            <h3>Modifier le mot de passe</h3>
+            <label><span>Mot de passe actuel</span><input id="profileCurrentPassword" type="password" autocomplete="current-password" required></label>
+            <label><span>Nouveau mot de passe</span><input id="profileNewPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+            <label><span>Confirmer le nouveau mot de passe</span><input id="profileConfirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+            <p id="profileStatus" role="status" aria-live="polite"></p>
+            <button class="save-action" type="submit">Modifier le mot de passe</button>
+          </form>
         </section>
 
         <section class="panel admin-panel" id="adminPanel" hidden>

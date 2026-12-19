@@ -870,7 +870,7 @@ function invoiceMatchesFilters(invoice) {
 }
 
 function showView(view) {
-  if (view === "users" && currentUser?.role !== "admin") {
+  if (["users", "profile"].includes(view) && currentUser?.role !== "admin") {
     alert("Seul l'administrateur peut gerer les utilisateurs.");
     return;
   }
@@ -887,7 +887,7 @@ function showView(view) {
       ? ".clients-page"
       : view === "users"
         ? ".admin-panel"
-        : ".document-browser";
+        : view === "profile" ? "#profilePanel" : ".document-browser";
   document.querySelector(target)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -1315,7 +1315,15 @@ function renderAuthState() {
   els.adminPanel.hidden = !isAdmin;
   els.settingsNavGroup.hidden = !isAdmin;
   els.usersNavLink.hidden = !isAdmin;
-  if (!isAdmin && currentView === "users") {
+  document.querySelector("#profileAvatar").hidden = !connected || !isAdmin;
+  const initial = document.querySelector("#userInitial");
+  initial.hidden = connected && isAdmin;
+  initial.textContent = currentUser?.name?.trim().charAt(0).toUpperCase() || "U";
+  document.querySelector("#profileName").textContent = isAdmin ? currentUser.name : "";
+  document.querySelector("#profileEmail").textContent = isAdmin ? currentUser.email : "";
+  document.querySelector("#profilePasswordForm").reset();
+  document.querySelector("#profileStatus").textContent = "";
+  if (!isAdmin && ["users", "profile"].includes(currentView)) {
     currentView = "overview";
   }
   if (!isAdmin) {
@@ -1800,6 +1808,9 @@ function renderSummary() {
   } else if (currentView === "users") {
     els.pageTitle.textContent = "Utilisateurs";
     els.creationCrumb.hidden = true;
+  } else if (currentView === "profile") {
+    els.pageTitle.textContent = "Mon profil";
+    els.creationCrumb.hidden = true;
   } else {
     els.pageTitle.textContent = `${invoice.documentType} ${invoice.number} - ${invoice.clientName || "Client"}`;
     els.creationCrumb.hidden = true;
@@ -1982,6 +1993,10 @@ function render() {
   document.body.classList.toggle("overview-mode", !isCreatingInvoice && currentView === "overview");
   document.body.classList.toggle("clients-mode", !isCreatingInvoice && currentView === "clients");
   document.body.classList.toggle("users-mode", !isCreatingInvoice && currentView === "users");
+  const profileActive = !isCreatingInvoice && currentView === "profile" && currentUser?.role === "admin";
+  document.body.classList.toggle("profile-mode", profileActive);
+  document.querySelector("#profilePanel").hidden = !profileActive;
+  document.querySelector("#profileNavLink").classList.toggle("active", profileActive);
   document.body.classList.toggle("delivery-document-mode", isDeliveryNote(invoice?.documentType));
   els.documentTypeLinks.forEach((link) => {
     link.classList.toggle("active", !isCreatingInvoice && currentView === "invoices" && link.dataset.documentFilter === els.documentTypeFilter?.value);
@@ -2033,6 +2048,37 @@ els.clientsNavLink.addEventListener("click", (event) => {
 els.usersNavLink.addEventListener("click", (event) => {
   event.preventDefault();
   showView("users");
+});
+document.querySelector("#profileNavLink").addEventListener("click", (event) => {
+  event.preventDefault();
+  showView("profile");
+});
+document.querySelector("#profileAvatar").addEventListener("click", () => showView("profile"));
+document.querySelector("#profilePasswordForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (currentUser?.role !== "admin") return;
+  const form = event.currentTarget;
+  const status = document.querySelector("#profileStatus");
+  const currentPassword = document.querySelector("#profileCurrentPassword").value;
+  const newPassword = document.querySelector("#profileNewPassword").value;
+  const button = form.querySelector('button[type="submit"]');
+  status.textContent = "";
+  status.classList.remove("success");
+  if (newPassword !== document.querySelector("#profileConfirmPassword").value) {
+    status.textContent = "Les nouveaux mots de passe ne correspondent pas.";
+    return;
+  }
+  button.disabled = true;
+  try {
+    await apiFetch("/api/me/password", { method: "PUT", body: JSON.stringify({ currentPassword, newPassword }) });
+    form.reset();
+    status.classList.add("success");
+    status.textContent = "Mot de passe modifié.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 });
 els.clientSearch.addEventListener("input", renderClients);
 els.showClientFormBtn.addEventListener("click", () => {
